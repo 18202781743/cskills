@@ -36,7 +36,13 @@ RESOLVE_KEYS = ("【版本号】", "【自测环境镜像版本】", "【代码�
                 "【影响范围】", SELFTEST_KEY, "【自测架构】")
 RESOLVE_SUBSTANTIVE = {"【根因分析】": 8, "【影响范围】": 4}
 # 备注里有常见默认值的项：未指定时按此值补齐（语义见 references/specs.md §1）
-RESOLVE_COMMENT_DEFAULTS = {"【自测环境镜像版本】": "未提供", "【自测架构】": "amd64"}
+RELEASE_FILES = (
+    (Path("/etc/os-release"), "PRETTY_NAME"),
+    (Path("/etc/lsb-release"), "DISTRIB_DESCRIPTION"),
+    (Path("/etc/deepin-version"), "Version"),
+)
+RESOLVE_COMMENT_DEFAULTS = {"【自测架构】": "amd64"}
+SEE_NOTE_KEYS = {"【自测环境镜像版本】", SELFTEST_KEY}
 
 DROP_FIELDS = {"files[]", "labels[]", "createBuild", "title", "steps"}
 # 附件：表单声明单个文件不超过 50M
@@ -46,6 +52,22 @@ VOLATILE_FIELDS = {"uid", "resolvedDate"}
 
 
 # ---------------------------------------------------------------- 公共
+
+def current_image_version() -> str:
+    """读取当前系统环境版本；无法识别时保留“见备注”。"""
+    for path, key in RELEASE_FILES:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        match = re.search(rf"(?m)^\s*{re.escape(key)}\s*=\s*(.*?)\s*$", text)
+        if not match:
+            continue
+        value = match.group(1).strip().strip("\"'").strip()
+        if value:
+            return value
+    return "见备注"
+
 
 def read_text(source: str) -> str:
     if source == "-":
@@ -321,7 +343,8 @@ def comments(data):
 def prepare_comment(args, history, files):
     text = read_text(args.comment_file) if args.comment_file else ""
     fields = {key: comment_value(text, key) for key in RESOLVE_KEYS}
-    fields = {k: "" if v in ("见备注", "待补充", "待填写") else v for k, v in fields.items()}
+    fields = {k: "" if v in ("待补充", "待填写") or (v == "见备注" and k not in SEE_NOTE_KEYS) else v
+              for k, v in fields.items()}
     if args.pr:
         urls = []
         for link in args.pr:
@@ -337,10 +360,11 @@ def prepare_comment(args, history, files):
 
     notes = []
     defaults = dict(RESOLVE_COMMENT_DEFAULTS)
+    defaults["【自测环境镜像版本】"] = current_image_version()
     if args.motion is False:
         defaults[SELFTEST_KEY] = "通过"
     elif args.motion:
-        defaults[SELFTEST_KEY] = "未提供自测结论"
+        defaults[SELFTEST_KEY] = "见备注"
     if urls:
         hosts = set(args.review_host)
         if args.pr:

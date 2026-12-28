@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pmslib
 import pms
 import pmspr
+import pmswrite
 
 checks: list[tuple[str, bool, str]] = []
 
@@ -172,6 +173,14 @@ class ForbiddenBug(dict):
 def resolve_checks(tmp: Path) -> None:
     parser = pms.build_parser()
     check("只暴露认证和解决", set(parser._subparsers._group_actions[0].choices) == {"auth", "resolve"})
+    release = tmp / "os-release"
+    release.write_text('PRETTY_NAME="Deepin 25"\n', encoding="utf-8")
+    missing = tmp / "missing-release"
+    with patch.object(pmswrite, "RELEASE_FILES", ((release, "PRETTY_NAME"), (missing, "PRETTY_NAME"))):
+        check("默认镜像版本读取当前系统", pmswrite.current_image_version() == "Deepin 25")
+    release.unlink()
+    with patch.object(pmswrite, "RELEASE_FILES", ((missing, "PRETTY_NAME"),)):
+        check("缺少系统版本信息时写见备注", pmswrite.current_image_version() == "见备注")
     path = tmp / "comment.txt"
     path.write_text("【自测环境镜像版本】：V25.ISO\n", encoding="utf-8")
     base = ["resolve", "123", "--comment-file", str(path), "--json", "--work-dir", str(tmp)]
@@ -183,7 +192,7 @@ def resolve_checks(tmp: Path) -> None:
     old = {"1": {"id": "1", "comment": f'<a href="{OLD_PR}">修复代码</a>'}}
 
     def defaults(urls, trusted_hosts=()):
-        return {"【版本号】": "example-1.2.3", "【代码地址】": " ".join(urls),
+        return {"【版本号】": "example >= 1.2.3", "【代码地址】": " ".join(urls),
                 "【根因分析】": "未判断缓存是否已经过期", "【影响范围】": "离线缓存加载"}, []
 
     def query(_session, _base, route):
@@ -211,7 +220,8 @@ def resolve_checks(tmp: Path) -> None:
 
     with patch.object(pmslib, "open_session", return_value=(session, "mock", "developer", BASE)), \
             patch.object(pmslib, "query_json", side_effect=query), \
-            patch.object(pmspr, "defaults", side_effect=defaults) as lookup:
+            patch.object(pmspr, "defaults", side_effect=defaults) as lookup, \
+            patch.object(pmswrite, "current_image_version", return_value="Deepin 25"):
         code, plan = run(*valid)
         check("预览只读，表单及备注通过", code == 0 and plan["checks_ok"] and not session.post.called)
         lookup.assert_called_once_with([OLD_PR], trusted_hosts=set())
@@ -230,15 +240,23 @@ def resolve_checks(tmp: Path) -> None:
         lookup.reset_mock()
         _, empty = run(*valid)
         check("无 PR 不猜测版本或影响", not lookup.called and not empty["checks_ok"]
-              and "example-1.2.3" not in empty["comment"])
+              and "example >= 1.2.3" not in empty["comment"])
         old["1"] = prior
         _, undecided = run(*stage)
         check("未判定视觉类不填通过", not undecided["checks_ok"] and "通过" not in undecided["comment"])
         path.write_text("")
         _, visual_plan = run("--motion")
         check("缺少附件时视觉类仍可预览，默认阶段和备注生效", visual_plan["checks_ok"]
-              and "未提供自测结论" in visual_plan["comment"] and not visual_plan["files"]
-              and "未提供" in visual_plan["comment"] and "通过" not in visual_plan["comment"])
+              and not visual_plan["files"]
+              and "【自测环境镜像版本】：Deepin 25" in visual_plan["comment"]
+              and "【自测结果截图/视频】：见备注" in visual_plan["comment"]
+              and "未提供" not in visual_plan["comment"] and "通过" not in visual_plan["comment"])
+        path.write_text("【自测环境镜像版本】：见备注\n【自测结果截图/视频】：见备注\n")
+        _, note_plan = run("--no-motion")
+        check("显式见备注不被默认值覆盖", note_plan["checks_ok"]
+              and "【自测环境镜像版本】：见备注" in note_plan["comment"]
+              and "【自测结果截图/视频】：见备注" in note_plan["comment"]
+              and "通过" not in note_plan["comment"])
         _, overridden = run("--no-motion", "--stage", "历史版本引入")
         check("引入阶段可覆盖", overridden["changes"]["age"] == "历史版本引入")
         gerrit = "https://review.example.org/c/team/lib/+/12"

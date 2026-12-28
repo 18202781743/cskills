@@ -151,7 +151,7 @@ def _package(repo, base, tip, read):
     binaries = [name for name in packages if not name.endswith(("-dev", "-doc", "-dbg", "-dbgsym"))]
     package = min(binaries, default=source, key=lambda name: (
         name != source, name != repo.rsplit("/", 1)[-1], source not in name, not name.startswith("lib"), len(name)))
-    return f"{package}-{predicted}", basis
+    return f"{package} >= {predicted}", basis
 
 
 def defaults(urls: list[str], trusted_hosts=()) -> tuple[dict[str, str], list[str]]:

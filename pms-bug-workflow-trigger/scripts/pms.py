@@ -293,7 +293,7 @@ def build_parser() -> argparse.ArgumentParser:
     discovery.add_argument("--no-discover", dest="work_dir", action="store_const", const=None, help="仅上传显式指定的附件")
     motion = resolve.add_mutually_exclusive_group()
     motion.add_argument("--motion", dest="motion", action="store_true", default=None,
-                        help="视觉类修复，有截图或录屏时上传，不默认写通过")
+                        help="视觉类修复，有截图或录屏时上传，缺少结论时写「见备注」")
     motion.add_argument("--no-motion", dest="motion", action="store_false",
                         help="已判定不属于视觉类（逻辑/数据/崩溃/文案等）：自测结果默认「通过」")
     resolve.add_argument("--comment-file", help="备注文件，- 表示 stdin")

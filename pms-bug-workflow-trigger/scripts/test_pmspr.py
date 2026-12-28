@@ -62,9 +62,18 @@ class PullTests(unittest.TestCase):
         fields, notes = pmspr.defaults([PR, PR])
         self.assertIn("推算", notes[0])
         self.assertEqual(fields, {
-            "【版本号】": "libdemo2-2:1.3.10", "【代码地址】": PR, "【影响范围】": "启动流程"})
+            "【版本号】": "libdemo2 >= 2:1.3.10", "【代码地址】": PR, "【影响范围】": "启动流程"})
         self.assertEqual(get.call_count, 4)
         self.assertTrue(all(not c.kwargs["allow_redirects"] for c in get.call_args_list))
+
+    @patch("pmspr._github", side_effect=[
+        ("dde-shell >= 6.3.3", "PR 已更新 changelog"),
+        ("dde-control-center >= 6.3.2", "PR 已更新 changelog"),
+    ])
+    def test_versions_joined(self, github):
+        fields, notes = pmspr.defaults([PR, PR[:-1] + "3"])
+        self.assertEqual(fields["【版本号】"], "dde-shell >= 6.3.3；dde-control-center >= 6.3.2")
+        self.assertEqual(len(notes), 2)
 
     @patch("pmspr._get", side_effect=[
         {"merged_at": "2026", "merge_commit_sha": "merge", "body": BODY},
@@ -74,7 +83,7 @@ class PullTests(unittest.TestCase):
     def test_merged(self, get):
         row, notes = pmspr.defaults([PR])
         self.assertIn("已更新", notes[0])
-        self.assertEqual(row["【版本号】"], "demo-1.3.0")
+        self.assertEqual(row["【版本号】"], "demo >= 1.3.0")
         self.assertIn("/before/debian/changelog", get.call_args_list[2].args[1])
         self.assertIn("/merge/debian/changelog", get.call_args_list[3].args[1])
 
@@ -122,7 +131,7 @@ class PullTests(unittest.TestCase):
                 b"demo (1.2.3) unstable; urgency=low", b"demo (1.2.4) unstable; urgency=low",
                 b"Package: libdemo2"]]
         fields, notes = pmspr.defaults([CHANGE], trusted_hosts=[HOST])
-        self.assertEqual(fields["【版本号】"], "libdemo2-1.2.4")
+        self.assertEqual(fields["【版本号】"], "libdemo2 >= 1.2.4")
         self.assertEqual(fields["【根因分析】"], "未初始化缓存导致启动失败")
         self.assertIn("已更新", notes[0])
         self.assertIn("/changes/12/detail?", get.call_args_list[0].args[0])
@@ -138,7 +147,7 @@ class PullTests(unittest.TestCase):
         fields, notes = pmspr.defaults([MR], trusted_hosts=[HOST])
         self.assertIn("/projects/org%2Fteam%2Fdemo/merge_requests/12", get.call_args_list[0].args[1])
         self.assertIn("changelog/raw?ref=before", get.call_args_list[1].args[1])
-        self.assertEqual(fields["【版本号】"], "demo-2.0.2")
+        self.assertEqual(fields["【版本号】"], "demo >= 2.0.2")
         self.assertEqual(fields["【影响范围】"], "启动流程；重启应用")
 
     @patch("requests.Session.get", side_effect=fake_get)
