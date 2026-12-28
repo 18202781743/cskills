@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pms-manager 共享库：凭据解析、加密配置、登录会话、脱敏。
+"""pms-bug-workflow-trigger 共享库：凭据解析、加密配置、登录会话、脱敏。
 
 凭据优先级：PMS_SESSION > PMS_COOKIE > 系统 keyring > 加密配置（账号密码只能网页录入）。
 加密：Fernet + 由 machine-id + uid 派生的密钥，配置与密钥分离、均 0600。
@@ -31,7 +31,7 @@ SESSION_ENV = "PMS_SESSION"  # 原始 zentaosid 或 "zentaosid=..."，优先级�
 
 
 LOGIN_RE = re.compile(r"user-login|name=['\"]account['\"]", re.IGNORECASE)
-UA = "pms-manager/0.2"
+UA = "pms-bug-workflow-trigger/1.0"
 
 
 class PmsError(RuntimeError):

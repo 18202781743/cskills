@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import html
 import os
+from pathlib import Path
 import secrets
 import socket
 import sys
@@ -77,7 +78,7 @@ def cmd_logout(args) -> int:
 
 PAGE = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PMS 登录 · pms-manager</title>
+<title>PMS 登录 · pms-bug-workflow-trigger</title>
 <style>
  body{{font-family:system-ui,-apple-system,"Noto Sans CJK SC",sans-serif;background:#f5f6f8;margin:0;
       display:flex;min-height:100vh;align-items:center;justify-content:center}}
@@ -126,7 +127,7 @@ class AuthServer(ThreadingHTTPServer):
 
 
 class AuthHandler(BaseHTTPRequestHandler):
-    server_version = "pms-manager"
+    server_version = "pms-bug-workflow-trigger"
     sys_version = ""
 
     def log_message(self, *args):  # 不记录任何请求内容（可能含密码）
@@ -258,7 +259,7 @@ def cmd_login(args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="pms", description="pms-manager")
+    parser = argparse.ArgumentParser(prog="pms", description="pms-bug-workflow-trigger")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -284,11 +285,15 @@ def build_parser() -> argparse.ArgumentParser:
     resolve = sub.add_parser("resolve", help="解决 Bug（标准字段 + 7 项备注，硬门禁）")
     resolve.add_argument("id", type=int)
     resolve.add_argument("--assignee", default="ut000965", help="指派账号、姓名或 me，默认 ut000965")
-    resolve.add_argument("--pr", action="append", default=[], help="GitHub PR 链接，可重复；优先于历史备注")
-    resolve.add_argument("--file", action="append", default=[], metavar="路径", help="附件（自测截图/录屏），可多次，单个 ≤50M；视觉类修复必传")
+    resolve.add_argument("--pr", action="append", default=[], help="GitHub PR、Gerrit 变更或 GitLab MR，可重复")
+    resolve.add_argument("--review-host", action="append", default=[], help="允许从历史备注访问的评审主机名，可含端口，可重复")
+    resolve.add_argument("--file", action="append", default=[], metavar="路径", help="修复文档、截图等附件，可重复，单件 ≤50 MiB")
+    discovery = resolve.add_mutually_exclusive_group()
+    discovery.add_argument("--work-dir", type=Path, default=Path.cwd(), help="查找本 Bug 附件的工作目录，默认当前目录")
+    discovery.add_argument("--no-discover", dest="work_dir", action="store_const", const=None, help="仅上传显式指定的附件")
     motion = resolve.add_mutually_exclusive_group()
     motion.add_argument("--motion", dest="motion", action="store_true", default=None,
-                        help="该单属于动画/动效/特效/转场/渲染/界面/图标/布局等看得到的视觉类：自测结果必须附截图/录屏（--file），不补默认「通过」")
+                        help="视觉类修复，有截图或录屏时上传，不默认写通过")
     motion.add_argument("--no-motion", dest="motion", action="store_false",
                         help="已判定不属于视觉类（逻辑/数据/崩溃/文案等）：自测结果默认「通过」")
     resolve.add_argument("--comment-file", help="备注文件，- 表示 stdin")
@@ -298,8 +303,8 @@ def build_parser() -> argparse.ArgumentParser:
     resolve.add_argument("--repair", help="修复点：代码(默认)/需求/设计/构建/帮助文档/国际化语言/不涉及")
     resolve.add_argument("--type", help="类型（exttype），默认 功能/类/对象")
     resolve.add_argument("--symbol", help="限定符：丢失(默认)/错误/无关(外来)/不涉及")
-    resolve.add_argument("--stage",
-                         help="引入阶段（必须问用户确认）：当前版本新增引入/当前版本修复引入/历史版本引入")
+    resolve.add_argument("--stage", default="当前版本新增引入",
+                         help="引入阶段（默认当前版本新增引入）：当前版本新增引入/当前版本修复引入/历史版本引入")
     resolve.add_argument("--analysis", help="引入分析，默认 当前版本需求新增引入")
     resolve.add_argument("--source", help="来源：内部开发(默认)/lib库调用/外包代码/代码移植/不涉及")
     resolve.add_argument("--commit", action="store_true")

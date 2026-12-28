@@ -149,7 +149,7 @@ var kuid = 'abcd1234';</script>
 <option value="ut000965">Ut000965:默认人员</option>
 </select>
 <select name="resolution"><option value="fixed">已解决</option></select>
-<select name="age"><option value="当前版本新增引入">当前版本新增引入</option></select>
+<select name="age"><option value="当前版本新增引入">当前版本新增引入</option><option value="历史版本引入">历史版本引入</option></select>
 <select name="repair"><option value="代码">代码</option></select>
 <select name="exttype"><option value="功能/类/对象">功能/类/对象</option></select>
 <select name="symbol"><option value="丢失">丢失</option></select>
@@ -174,7 +174,7 @@ def resolve_checks(tmp: Path) -> None:
     check("只暴露认证和解决", set(parser._subparsers._group_actions[0].choices) == {"auth", "resolve"})
     path = tmp / "comment.txt"
     path.write_text("【自测环境镜像版本】：V25.ISO\n", encoding="utf-8")
-    base = ["resolve", "123", "--comment-file", str(path), "--json"]
+    base = ["resolve", "123", "--comment-file", str(path), "--json", "--work-dir", str(tmp)]
     stage = ["--stage", "当前版本新增引入"]
     valid = [*stage, "--no-motion"]
     session = Mock()
@@ -182,7 +182,7 @@ def resolve_checks(tmp: Path) -> None:
     session.post.return_value = Mock(url=FORM_URL, text='{"result":"success"}', status_code=200, is_redirect=False)
     old = {"1": {"id": "1", "comment": f'<a href="{OLD_PR}">修复代码</a>'}}
 
-    def defaults(urls):
+    def defaults(urls, trusted_hosts=()):
         return {"【版本号】": "example-1.2.3", "【代码地址】": " ".join(urls),
                 "【根因分析】": "未判断缓存是否已经过期", "【影响范围】": "离线缓存加载"}, []
 
@@ -194,7 +194,8 @@ def resolve_checks(tmp: Path) -> None:
         parts = session.post.call_args.kwargs["files"]
         bug = {k: v[1] for k, v in parts}
         if "files[]" in bug:
-            bug["files"] = {"1": {"title": "proof.png", "addedBy": uploader}}
+            bug["files"] = {str(i): {"title": value[0], "addedBy": uploader}
+                            for i, (key, value) in enumerate(parts) if key == "files[]"}
         actions = dict(old)
         if add_comment:
             actions["3"] = {"id": "3", "comment": bug["comment"].replace("\n", "<br>")}
@@ -202,7 +203,7 @@ def resolve_checks(tmp: Path) -> None:
 
     def run(*options):
         session.reset_mock()
-        args = parser.parse_args([*base, *options])
+        args = parser.parse_args([*(base[:-2] if "--no-discover" in options else base), *options])
         output = StringIO()
         with redirect_stdout(output):
             code = args.func(args)
@@ -213,12 +214,12 @@ def resolve_checks(tmp: Path) -> None:
             patch.object(pmspr, "defaults", side_effect=defaults) as lookup:
         code, plan = run(*valid)
         check("预览只读，表单及备注通过", code == 0 and plan["checks_ok"] and not session.post.called)
-        lookup.assert_called_once_with([OLD_PR])
+        lookup.assert_called_once_with([OLD_PR], trusted_hosts=set())
         comment = plan["comment"]
         check("从历史备注链接补全 PR 四项", all(v in comment for v in defaults([OLD_PR])[0].values()))
         check("非视觉类补自测和架构", "通过" in comment and "amd64" in comment)
         _, explicit = run(*valid, "--pr", NEW_PR)
-        lookup.assert_called_with([NEW_PR])
+        lookup.assert_called_with([NEW_PR], trusted_hosts={"github.com"})
         check("提示 PR 优先于历史备注", NEW_PR in explicit["comment"] and OLD_PR not in explicit["comment"])
         _, multiple = run(*valid, "--pr", NEW_PR, "--pr", OLD_PR)
         check("多条 PR 按指定顺序解析", lookup.call_args.args[0] == [NEW_PR, OLD_PR]
@@ -233,11 +234,27 @@ def resolve_checks(tmp: Path) -> None:
         old["1"] = prior
         _, undecided = run(*stage)
         check("未判定视觉类不填通过", not undecided["checks_ok"] and "通过" not in undecided["comment"])
-        for name, opts in [("缺引入阶段", ["--no-motion"]),
+        path.write_text("")
+        _, visual_plan = run("--motion")
+        check("缺少附件时视觉类仍可预览，默认阶段和备注生效", visual_plan["checks_ok"]
+              and "未提供自测结论" in visual_plan["comment"] and not visual_plan["files"]
+              and "未提供" in visual_plan["comment"] and "通过" not in visual_plan["comment"])
+        _, overridden = run("--no-motion", "--stage", "历史版本引入")
+        check("引入阶段可覆盖", overridden["changes"]["age"] == "历史版本引入")
+        gerrit = "https://review.example.org/c/team/lib/+/12"
+        _, review = run("--no-motion", "--pr", gerrit)
+        lookup.assert_called_with([gerrit], trusted_hosts={"review.example.org"})
+        check("Gerrit 覆盖旧 PR", gerrit in review["comment"] and OLD_PR not in review["comment"])
+        old["1"]["comment"] = f'<a href="{gerrit}">review</a>'
+        run("--motion", "--review-host", "review.example.org")
+        lookup.assert_called_with([gerrit], trusted_hosts={"review.example.org"})
+        check("历史 Gerrit 使用指定的评审主机", lookup.call_args.args[0] == [gerrit])
+        old["1"]["comment"] = OLD_PR
+        path.write_text("【自测环境镜像版本】：V25.ISO\n")
+        for name, opts in [("无效引入阶段", ["--no-motion", "--stage", "无效"]),
                            ("无效 PR", [*valid, "--pr", "https://example.org/invalid"]),
                            ("无效指派人", [*valid, "--assignee", "ut999999"]),
                            ("非法枚举", [*valid, "--symbol", "不存在"]), ("未判定视觉类", stage),
-                           ("视觉类无附件", [*stage, "--motion"]),
                            ("计划指纹不匹配", [*valid, "--expect", "bad"])]:
             try:
                 run(*opts, "--commit")
@@ -257,6 +274,27 @@ def resolve_checks(tmp: Path) -> None:
         check("指定人员，超时仅回读不重试", code == 0 and result["verified"]
               and result["assignedTo"] == "ut123456" and session.post.call_count == 1)
         session.post.side_effect = None
+        _, result = run("--motion", "--commit")
+        check("无附件也能解决", result["verified"] and "attachments" not in result)
+        fields = {key: part[1] for key, part in session.post.call_args.kwargs["files"]}
+        check("默认引入阶段", fields["age"] == "当前版本新增引入")
+        process = tmp / "bug-123-fix.md"
+        process.write_text("test")
+        _, with_doc = run("--motion")
+        check("自动选择修复过程文档", with_doc["files"][0][0] == process.name and process.name in with_doc["comment"])
+        _, without_doc = run("--motion", "--no-discover")
+        check("可关闭自动发现", not without_doc["files"])
+        uploader = "developer"
+        _, doc_result = run("--motion", "--commit", "--expect", with_doc["hash"])
+        check("自动发现的 Markdown 随解决请求上传", doc_result["verified"] and doc_result["attachments"] == 1
+              and ("files[]", (process.name, b"test", "application/octet-stream")) in session.post.call_args.kwargs["files"])
+        process.write_text("updated")
+        try:
+            run("--motion", "--commit", "--expect", with_doc["hash"])
+            check("附件变动拒绝提交", False)
+        except pmslib.PmsError:
+            check("附件变动拒绝提交", not session.post.called)
+        process.unlink()
         screenshot = tmp / "proof.png"
         screenshot.write_bytes(b"mock")
         path.write_text("【自测环境镜像版本】：V25.ISO\n【自测结果截图/视频】：已附截图\n")

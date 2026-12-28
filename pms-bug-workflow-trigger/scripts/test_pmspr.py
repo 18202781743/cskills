@@ -1,4 +1,6 @@
-"""GitHub PR 解析离线测试。"""
+"""代码评审链接解析离线测试。"""
+import base64
+import json
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +11,9 @@ import pmspr
 
 
 PR = "https://github.com/org/demo/pull/12"
+HOST = "review.example.com:8443"
+CHANGE = f"https://{HOST}/c/org/demo/+/12"
+MR = f"https://{HOST}/org/team/demo/-/merge_requests/12"
 BODY = """## Root Cause
 未初始化缓存导致启动失败
 **Influence:** 启动流程
@@ -86,8 +91,61 @@ class PullTests(unittest.TestCase):
 
     @patch("requests.Session.get", side_effect=requests.Timeout)
     def test_failure(self, get):
-        with self.assertRaises(pmslib.PmsError):
-            pmspr.defaults([PR])
+        fields, notes = pmspr.defaults([PR])
+        self.assertEqual(fields, {"【代码地址】": PR})
+        self.assertIn("读取失败", notes[0])
+
+    def test_review_links(self):
+        urls = [CHANGE, MR, "https://review.example.com/#/c/33",
+                "https://gerrit.example.com/18", "https://review.example.com/changes/78"]
+        self.assertEqual(pmspr.extract_urls("；".join(urls) + f' <a href="{CHANGE}/3">更改</a>'), urls)
+
+    @patch("requests.Session.get")
+    def test_trust(self, get):
+        urls = [CHANGE, MR, CHANGE.replace("https:", "http:"), CHANGE.replace(HOST, "review.example.com.evil")]
+        fields, notes = pmspr.defaults(urls, trusted_hosts=["review.example.com"])
+        self.assertEqual(fields, {"【代码地址】": "；".join(urls)})
+        self.assertEqual(len(notes), 4)
+        get.assert_not_called()
+
+    @patch("requests.Session.get")
+    def test_gerrit(self, get):
+        change = {"project": "org/demo", "current_revision": "tip", "revisions": {
+            "tip": {"commit": {"message": BODY, "parents": [{"commit": "base"}]}}}}
+        def response(content):
+            result = requests.Response()
+            result.status_code = 200
+            result._content = content
+            return result
+        get.side_effect = [response(b")]}'\n" + json.dumps(change).encode())] + [
+            response(base64.b64encode(raw)) for raw in [
+                b"demo (1.2.3) unstable; urgency=low", b"demo (1.2.4) unstable; urgency=low",
+                b"Package: libdemo2"]]
+        fields, notes = pmspr.defaults([CHANGE], trusted_hosts=[HOST])
+        self.assertEqual(fields["【版本号】"], "libdemo2-1.2.4")
+        self.assertEqual(fields["【根因分析】"], "未初始化缓存导致启动失败")
+        self.assertIn("已更新", notes[0])
+        self.assertIn("/changes/12/detail?", get.call_args_list[0].args[0])
+        self.assertIn("/projects/org%2Fdemo/commits/base/files/debian%2Fchangelog/content",
+                      get.call_args_list[1].args[0])
+        self.assertTrue(all(not c.kwargs["allow_redirects"] for c in get.call_args_list))
+
+    @patch("pmspr._get", side_effect=[
+        {"diff_refs": {"base_sha": "before", "head_sha": "tip"}, "description": BODY},
+        "demo (2.0.1) unstable; urgency=low", "", "Package: demo",
+    ])
+    def test_gitlab(self, get):
+        fields, notes = pmspr.defaults([MR], trusted_hosts=[HOST])
+        self.assertIn("/projects/org%2Fteam%2Fdemo/merge_requests/12", get.call_args_list[0].args[1])
+        self.assertIn("changelog/raw?ref=before", get.call_args_list[1].args[1])
+        self.assertEqual(fields["【版本号】"], "demo-2.0.2")
+        self.assertEqual(fields["【影响范围】"], "启动流程；重启应用")
+
+    @patch("requests.Session.get", side_effect=fake_get)
+    def test_mixed_unavailable(self, get):
+        fields, notes = pmspr.defaults([PR, CHANGE])
+        self.assertEqual(fields, {"【代码地址】": PR + "；" + CHANGE})
+        self.assertEqual(len(notes), 2)
 
 
 if __name__ == "__main__":

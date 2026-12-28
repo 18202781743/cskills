@@ -6,9 +6,11 @@ import json
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 
+import evidence
 import pmsforms
 import pmslib
 import pmspr
@@ -29,16 +31,12 @@ RESOLVE_DISPLAY = {"resolution": "集成状态", "resolvedBuild": "解决版本"
                    "symbol": "限定符", "age": "引入阶段", "analysis": "引入分析", "source": "来源"}
 # 修复点 → 允许的限定符（其余组合不强制，只提示）
 REPAIR_SYMBOL = {"需求": {"丢失"}, "不涉及": {"不涉及"}}
-# 必须由用户/调用方明确给出、绝不默认的字段
-RESOLVE_NO_DEFAULT = {"age": "引入阶段（当前版本新增引入 / 当前版本修复引入 / 历史版本引入）"}
-# 动画/特效类修复：自测结果必须由用户提供截图/录屏，不能补默认「通过」
 SELFTEST_KEY = "【自测结果截图/视频】"
-MOTION_PROOF_KEYWORDS = ("截图", "录屏", "视频", "附件")
 RESOLVE_KEYS = ("【版本号】", "【自测环境镜像版本】", "【代码地址】", "【根因分析】",
                 "【影响范围】", SELFTEST_KEY, "【自测架构】")
 RESOLVE_SUBSTANTIVE = {"【根因分析】": 8, "【影响范围】": 4}
 # 备注里有常见默认值的项：未指定时按此值补齐（语义见 references/specs.md §1）
-RESOLVE_COMMENT_DEFAULTS = {SELFTEST_KEY: "通过", "【自测架构】": "amd64"}
+RESOLVE_COMMENT_DEFAULTS = {"【自测环境镜像版本】": "未提供", "【自测架构】": "amd64"}
 
 DROP_FIELDS = {"files[]", "labels[]", "createBuild", "title", "steps"}
 # 附件：表单声明单个文件不超过 50M
@@ -106,30 +104,6 @@ def comment_value(text: str, key: str) -> str:
     return ""
 
 
-def resolve_comment_defaults(motion) -> dict:
-    """只有明确 --no-motion 才补「通过」；未判定（None）不能替模型下结论，视觉类同理。"""
-    if motion is False:
-        return dict(RESOLVE_COMMENT_DEFAULTS)
-    return {key: value for key, value in RESOLVE_COMMENT_DEFAULTS.items() if key != SELFTEST_KEY}
-
-
-def motion_selftest_checks(comment: str, files, motion: bool) -> list[dict]:
-    """动画/特效修复：自测结果必须附截图/录屏并在备注里说明；其他问题默认「通过」。"""
-    value = comment_value(comment, SELFTEST_KEY)
-    if motion is None:
-        return [{"name": "视觉类判定", "ok": False, "detail": "请指定 --motion 或 --no-motion"}]
-    if not motion:
-        return [{"name": "自测结果：非动画/特效修复默认「通过」",
-                 "ok": True, "detail": value or "通过"}]
-    problems = []
-    if not files:
-        problems.append("必须让用户提供并用 --file 上传截图/录屏")
-    if value and not any(keyword in value for keyword in MOTION_PROOF_KEYWORDS):
-        problems.append(f"{SELFTEST_KEY}需说明附件（如「已附截图/录屏」），不能只写「{value}」")
-    return [{"name": "自测结果：动画/特效修复需附截图/录屏",
-             "ok": not problems, "detail": "；".join(problems)}]
-
-
 def check_comment(text: str, keys, substantive: dict, label: str) -> list[dict]:
     """keys 为必出现项；substantive 为 {项: 最少字数}，防模板话/空话。"""
     missing = [k for k in keys if not comment_value(text, k)]
@@ -150,9 +124,9 @@ def read_files(paths) -> list[tuple[str, bytes]]:
         path = Path(source)
         if not path.is_file():
             raise pmslib.PmsError(f"附件不存在：{source}")
-        data = path.read_bytes()
-        if len(data) > FILE_MAX:
+        if path.stat().st_size > FILE_MAX:
             raise pmslib.PmsError(f"附件超过 50M：{source}")
+        data = path.read_bytes()
         name = path.name
         if name in seen:
             seen[name] += 1
@@ -281,7 +255,7 @@ def normalize_choice(meta: dict, key: str, value: str) -> str:
 
 
 def resolve_values(args, meta: dict) -> dict:
-    """命令行取值 → 表单字段值（未给的用默认值，引入阶段不默认）。"""
+    """命令行取值 → 表单字段值（未给的用默认值）。"""
     given = {"resolvedBuild": args.version,
              "buildProject": args.build_project, "resolvedDate": args.resolved_date,
              "repair": args.repair, "exttype": args.type, "symbol": args.symbol,
@@ -295,11 +269,7 @@ def resolve_values(args, meta: dict) -> dict:
 
 def resolve_checks(values: dict, meta: dict) -> list[dict]:
     """解决 Bug 的字段级硬校验（纯函数，便于离线断言）。"""
-    checks = []
-    for key, hint in RESOLVE_NO_DEFAULT.items():
-        ok = bool(str(values.get(key, "")).strip())
-        checks.append({"name": f"{RESOLVE_DISPLAY.get(key, key)}已明确",
-                       "ok": ok, "detail": "" if ok else "必须先问用户：" + hint})
+    checks = [{"name": "引入阶段", "ok": bool(values.get("age")), "detail": values.get("age", "表单缺少引入阶段")}]
     for key, value in values.items():
         field = meta.get(key)
         if not field or field.get("kind") != "select" or not value:
@@ -348,7 +318,7 @@ def comments(data):
     return {str(item.get("id") or key): str(item.get("comment") or "") for key, item in actions.items()}
 
 
-def prepare_comment(args, history):
+def prepare_comment(args, history, files):
     text = read_text(args.comment_file) if args.comment_file else ""
     fields = {key: comment_value(text, key) for key in RESOLVE_KEYS}
     fields = {k: "" if v in ("见备注", "待补充", "待填写") else v for k, v in fields.items()}
@@ -357,7 +327,7 @@ def prepare_comment(args, history):
         for link in args.pr:
             found = pmspr.extract_urls(link)
             if len(found) != 1:
-                raise pmslib.PmsError("--pr 每次需要一个有效的 GitHub PR 链接")
+                raise pmslib.PmsError("--pr 每次需要一个有效的代码评审链接")
             urls.extend(found)
         urls = list(dict.fromkeys(urls))
     elif fields["【代码地址】"]:
@@ -366,12 +336,24 @@ def prepare_comment(args, history):
         urls = pmspr.extract_urls("\n".join(history.values()))
 
     notes = []
-    defaults = resolve_comment_defaults(args.motion)
+    defaults = dict(RESOLVE_COMMENT_DEFAULTS)
+    if args.motion is False:
+        defaults[SELFTEST_KEY] = "通过"
+    elif args.motion:
+        defaults[SELFTEST_KEY] = "未提供自测结论"
     if urls:
-        derived, notes = pmspr.defaults(urls)
+        hosts = set(args.review_host)
+        if args.pr:
+            hosts.update(urlsplit(url).netloc for url in urls)
+        derived, notes = pmspr.defaults(urls, trusted_hosts=hosts)
         defaults.update(derived)
         fields["【代码地址】"] = "；".join(urls)
-    return "\n".join(f"{key}：{value or defaults.get(key, '')}" for key, value in fields.items()) + "\n", notes
+    if files:
+        result = fields[SELFTEST_KEY] or defaults.get(SELFTEST_KEY, "")
+        names = "、".join(name for name, _ in files)
+        fields[SELFTEST_KEY] = f"{result}（附件：{names}）"
+    comment = "\n".join(f"{key}：{value or defaults.get(key, '')}" for key, value in fields.items())
+    return comment + "\n", notes
 
 
 def cmd_resolve(args) -> int:
@@ -384,8 +366,9 @@ def cmd_resolve(args) -> int:
         raise pmslib.PmsError("未找到完整的解决表单，请检查权限和 Bug 状态")
     assignee = resolve_assignee(args.assignee, account, meta["assignedTo"]["options"])
     history = comments(pmslib.query_json(session, base_url, route))
-    comment, notes = prepare_comment(args, history)
-    files = read_files(args.file)
+    paths = evidence.collect(args.id, args.file, args.work_dir)
+    files = read_files(paths)
+    comment, notes = prepare_comment(args, history, files)
     values = resolve_values(args, meta)
     defaults = base_payload(form)
     payload = dict(defaults, **values, assignedTo=assignee, status="resolved",
@@ -395,7 +378,11 @@ def cmd_resolve(args) -> int:
     missing = sorted(k for k in required if not payload.get(k, "").strip())
     checks.append({"name": "PMS 必填项齐全", "ok": not missing, "detail": "、".join(missing)})
     checks += check_comment(comment, RESOLVE_KEYS, RESOLVE_SUBSTANTIVE, "备注")
-    checks += motion_selftest_checks(comment, files, args.motion)
+    checks.append({"name": "视觉类判定", "ok": args.motion is not None,
+                   "detail": "请指定 --motion 或 --no-motion" if args.motion is None else
+                             ("视觉类" if args.motion else "非视觉类")})
+    checks.append({"name": "附件", "ok": not files or form["has_attachments"],
+                   "detail": f"{len(files)} 件" if form["has_attachments"] else "当前表单不支持附件"})
     checks.append({"name": "指派人", "ok": True, "detail": assignee})
     plan = make_plan(f"解决 Bug {args.id}", base_url + path, payload, defaults, checks,
                      note="\n".join(notes), files=files)
