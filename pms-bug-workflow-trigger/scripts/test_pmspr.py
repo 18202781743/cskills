@@ -28,7 +28,7 @@ def fake_get(url, **kwargs):
     response = requests.Response()
     response.status_code = 200
     if "/pulls/" in url:
-        body = '{"base":{"sha":"base"},"head":{"sha":"head"},"body":"Influence: 启动流程"}'
+        body = '{"base":{"sha":"base","ref":"master"},"head":{"sha":"head"},"body":"Influence: 启动流程"}'
     elif "/base/debian/changelog" in url:
         body = "demo (2:1.3.9-1) unstable; urgency=medium"
     elif "/base/debian/control" in url:
@@ -75,8 +75,25 @@ class PullTests(unittest.TestCase):
         self.assertEqual(fields["【版本号】"], "dde-shell >= 6.3.3；dde-control-center >= 6.3.2")
         self.assertEqual(len(notes), 2)
 
+    def test_same_package_versions_include_target_branches(self):
+        results = iter([
+            ("master", "dde-shell >= 6.3.3", "基线 6.3.2，补丁号加一推算"),
+            ("develop/2500u3", "dde-shell >= 6.2.6", "基线 6.2.5，补丁号加一推算"),
+        ])
+
+        def fetch(_session, _url, row):
+            branch, version, basis = next(results)
+            row["【目标分支】"] = branch
+            return version, basis
+
+        with patch("pmspr._github", side_effect=fetch):
+            fields, _ = pmspr.defaults([PR, PR[:-1] + "3"])
+        self.assertEqual(
+            fields["【版本号】"],
+            "dde-shell(master) >= 6.3.3；dde-shell(develop/2500u3) >= 6.2.6")
+
     @patch("pmspr._get", side_effect=[
-        {"merged_at": "2026", "merge_commit_sha": "merge", "body": BODY},
+        {"merged_at": "2026", "merge_commit_sha": "merge", "base": {"ref": "master"}, "body": BODY},
         {"parents": [{"sha": "before"}]},
         "demo (1.2.3) unstable; urgency=low", "demo (1.3.0) unstable; urgency=low", "",
     ])
@@ -88,9 +105,9 @@ class PullTests(unittest.TestCase):
         self.assertIn("/merge/debian/changelog", get.call_args_list[3].args[1])
 
     @patch("pmspr._get", side_effect=[
-        {"base": {"sha": "base"}, "head": {"sha": "tip"}, "body": BODY},
+        {"base": {"sha": "base", "ref": "master"}, "head": {"sha": "tip"}, "body": BODY},
         "demo (1.2.3) unstable; urgency=low", "", "",
-        {"base": {"sha": "base"}, "head": {"sha": "tip"}, "body": "影响范围：启动流程"},
+        {"base": {"sha": "base", "ref": "develop/example"}, "head": {"sha": "tip"}, "body": "影响范围：启动流程"},
         "",
     ])
     def test_partial(self, get):
@@ -119,7 +136,7 @@ class PullTests(unittest.TestCase):
 
     @patch("requests.Session.get")
     def test_gerrit(self, get):
-        change = {"project": "org/demo", "current_revision": "tip", "revisions": {
+        change = {"project": "org/demo", "branch": "master", "current_revision": "tip", "revisions": {
             "tip": {"commit": {"message": BODY, "parents": [{"commit": "base"}]}}}}
         def response(content):
             result = requests.Response()
@@ -140,7 +157,7 @@ class PullTests(unittest.TestCase):
         self.assertTrue(all(not c.kwargs["allow_redirects"] for c in get.call_args_list))
 
     @patch("pmspr._get", side_effect=[
-        {"diff_refs": {"base_sha": "before", "head_sha": "tip"}, "description": BODY},
+        {"target_branch": "master", "diff_refs": {"base_sha": "before", "head_sha": "tip"}, "description": BODY},
         "demo (2.0.1) unstable; urgency=low", "", "Package: demo",
     ])
     def test_gitlab(self, get):

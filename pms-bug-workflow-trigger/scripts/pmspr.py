@@ -81,6 +81,7 @@ def _github(session, link, row):
     repo = f"{owner}/{name}"
     pr = _get(session, f"https://api.github.com/repos/{repo}/pulls/{number}")
     row.update(_sections(pr.get("body") or ""))
+    row["【目标分支】"] = pr["base"]["ref"]
     if pr.get("merged_at"):
         tip = pr["merge_commit_sha"]
         commit = _get(session, f"https://api.github.com/repos/{repo}/commits/{tip}")
@@ -98,6 +99,7 @@ def _github(session, link, row):
 def _gerrit(session, origin, match, row):
     root = origin + (match["prefix"] or "")
     change = _get(session, f"{root}/changes/{match['number']}/detail?o=CURRENT_REVISION&o=CURRENT_COMMIT")
+    row["【目标分支】"] = change["branch"]
     tip = change["current_revision"]
     commit = change["revisions"][tip]["commit"]
     row.update(_sections(commit["message"]))
@@ -117,6 +119,7 @@ def _gitlab(session, origin, match, row):
     root = f"{origin}/api/v4/projects/{quote(project, safe='')}"
     mr = _get(session, f"{root}/merge_requests/{match['number']}")
     row.update(_sections(mr.get("description") or ""))
+    row["【目标分支】"] = mr["target_branch"]
     refs = mr["diff_refs"]
 
     def read(ref, file):
@@ -183,5 +186,12 @@ def defaults(urls: list[str], trusted_hosts=()) -> tuple[dict[str, str], list[st
         except (requests.RequestException, pmslib.PmsError, ValueError, TypeError,
                 AttributeError, KeyError, IndexError) as exc:
             notes.append(f"{url} → 读取失败（{type(exc).__name__}），请手填缺项")
+    versions = [row.get("【版本号】", "") for row in rows]
+    if all(versions):
+        packages = [item.split(" >= ", 1)[0] for item in versions]
+        for row, package in zip(rows, packages):
+            if packages.count(package) > 1:
+                row["【版本号】"] = row["【版本号】"].replace(
+                    package, f"{package}({row['【目标分支】']})", 1)
     return {key: "；".join(dict.fromkeys(item for row in rows for item in row[key].split("；") if item))
-            for key in rows[0] if all(row.get(key) for row in rows)}, notes
+            for key in rows[0] if key != "【目标分支】" and all(row.get(key) for row in rows)}, notes
